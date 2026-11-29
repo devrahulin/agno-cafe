@@ -1,0 +1,42 @@
+@import "tailwindcss";
+
+:root {
+  /* Surface A: Student & Manager Light Theme (DESIGN.md) */
+  --bg-canvas: #faf8f5;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f3efea;
+  --border-default: #e6e0d8;
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --accent-primary: #ea580c;
+  --accent-primary-hover: #c2410c;
+  --accent-soft: #fff7ed;
+  --status-success: #10b981;
+  --status-warning: #f59e0b;
+  --status-danger: #ef4444;
+
+  /* Surface B: Kitchen Display System (KDS) High-Contrast Dark Theme */
+  --kds-bg: #0b0f17;
+  --kds-surface: #131a26;
+  --kds-elevated: #1c2536;
+  --kds-border: #273248;
+  --kds-text: #f8fafc;
+  --kds-muted: #94a3b8;
+  --kds-batch-accent: #38bdf8;
+  --kds-ready: #22c55e;
+  --kds-urgent: #fb923c;
+  --kds-expired: #f43f5e;
+}
+
+body {
+  margin: 0;
+  font-family: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-mono-tabular {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
