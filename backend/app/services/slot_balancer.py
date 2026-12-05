@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import datetime, timedelta
 
@@ -15,7 +16,9 @@ from app.schemas.common import ApiError
 from app.schemas.order import OrderCreate, OrderItemCreate
 from app.schemas.slot import SlotCheckItemInput, SlotCheckResponse, TimeSlotRead
 from app.services.qr_tokens import sign_qr_token
-from app.services.serializers import serialize_slot
+from app.services.serializers import format_slot_label, serialize_slot
+
+_HHMM_RE = re.compile(r"^(?P<hh>[01]?\d|2[0-3]):(?P<mm>[0-5]\d)$")
 
 
 def compute_cart_metrics(
@@ -61,6 +64,7 @@ def find_nearest_eligible_slots(
     order_complexity: int,
     max_prep_minutes: int,
     now: datetime,
+    outlet: str = "canteen",
     limit: int = 3,
     exclude_slot_id: str | None = None,
 ) -> list[TimeSlotRead]:
@@ -69,7 +73,11 @@ def find_nearest_eligible_slots(
     earliest_allowed = now + timedelta(
         minutes=max_prep_minutes + settings.prep_buffer_minutes
     )
-    all_slots = session.exec(select(TimeSlot).order_by(TimeSlot.start_time)).all()
+    all_slots = session.exec(
+        select(TimeSlot)
+        .where(TimeSlot.outlet == outlet)
+        .order_by(TimeSlot.start_time)
+    ).all()
 
     candidates: list[tuple[float, datetime, TimeSlotRead]] = []
     for slot in all_slots:
@@ -103,6 +111,7 @@ def evaluate_slot_eligibility(
     earliest_allowed = now + timedelta(minutes=required_lead)
 
     slot = session.get(TimeSlot, slot_id)
+    inferred_outlet = slot_id.split("@", 1)[0] if "@" in slot_id else "canteen"
     if slot is None:
         nearest = find_nearest_eligible_slots(
             session,
@@ -110,6 +119,7 @@ def evaluate_slot_eligibility(
             order_complexity=order_complexity,
             max_prep_minutes=max_prep_minutes,
             now=now,
+            outlet=inferred_outlet,
         )
         return SlotCheckResponse(
             eligible=False,
@@ -133,6 +143,8 @@ def evaluate_slot_eligibility(
             reason=None,
             message=f"Slot {view.label} is open ({view.remaining_points} pts available).",
             slot_id=slot_id,
+            window_label=view.label,
+            available_points=view.remaining_points,
             order_complexity=order_complexity,
             required_lead_minutes=required_lead,
             nearest_slots=[],
@@ -157,6 +169,7 @@ def evaluate_slot_eligibility(
         order_complexity=order_complexity,
         max_prep_minutes=max_prep_minutes,
         now=now,
+        outlet=slot.outlet,
         exclude_slot_id=slot.slot_id,
     )
     return SlotCheckResponse(
@@ -164,9 +177,182 @@ def evaluate_slot_eligibility(
         reason=reason,
         message=reason_messages.get(reason, "Slot is unavailable."),
         slot_id=slot_id,
+        window_label=view.label,
+        available_points=view.remaining_points,
         order_complexity=order_complexity,
         required_lead_minutes=required_lead,
         nearest_slots=nearest,
+    )
+
+
+def _parse_hhmm(hhmm: str, base: datetime) -> datetime | None:
+    m = _HHMM_RE.match(hhmm.strip())
+    if not m:
+        return None
+    return base.replace(
+        hour=int(m.group("hh")),
+        minute=int(m.group("mm")),
+        second=0,
+        microsecond=0,
+    )
+
+
+def evaluate_custom_window_eligibility(
+    session: Session,
+    outlet: str,
+    pickup_from: str,
+    pickup_to: str,
+    order_complexity: int,
+    max_prep_minutes: int,
+    reference_time: datetime | None = None,
+) -> tuple[SlotCheckResponse, datetime | None, datetime | None]:
+    """Validate a custom From-To pickup window and map to an eligible kitchen slot."""
+    settings = get_settings()
+    now = normalize_canteen_dt(reference_time) or settings.default_reference_time()
+    required_lead = max_prep_minutes + settings.prep_buffer_minutes
+    earliest_allowed = now + timedelta(minutes=required_lead)
+
+    start_dt = _parse_hhmm(pickup_from, now)
+    end_dt = _parse_hhmm(pickup_to, now)
+    if start_dt is None or end_dt is None:
+        nearest = find_nearest_eligible_slots(
+            session, earliest_allowed, order_complexity, max_prep_minutes, now, outlet=outlet
+        )
+        return (
+            SlotCheckResponse(
+                eligible=False,
+                reason="INVALID_TIME_RANGE",
+                message="Enter valid From and To times in HH:MM format.",
+                slot_id="",
+                order_complexity=order_complexity,
+                required_lead_minutes=required_lead,
+                nearest_slots=nearest,
+            ),
+            None,
+            None,
+        )
+
+    duration_min = int((end_dt - start_dt).total_seconds() // 60)
+    if duration_min < 5 or duration_min > 120:
+        nearest = find_nearest_eligible_slots(
+            session, max(start_dt, earliest_allowed), order_complexity, max_prep_minutes, now, outlet=outlet
+        )
+        return (
+            SlotCheckResponse(
+                eligible=False,
+                reason="INVALID_TIME_RANGE",
+                message="Pickup window must be between 5 minutes and 2 hours (To after From).",
+                slot_id="",
+                order_complexity=order_complexity,
+                required_lead_minutes=required_lead,
+                nearest_slots=nearest,
+            ),
+            None,
+            None,
+        )
+
+    open_dt = now.replace(
+        hour=settings.canteen_open_hour, minute=settings.canteen_open_minute, second=0, microsecond=0
+    )
+    close_dt = now.replace(
+        hour=settings.canteen_close_hour, minute=settings.canteen_close_minute, second=0, microsecond=0
+    )
+    if start_dt < open_dt or end_dt > close_dt:
+        nearest = find_nearest_eligible_slots(
+            session, earliest_allowed, order_complexity, max_prep_minutes, now, outlet=outlet
+        )
+        return (
+            SlotCheckResponse(
+                eligible=False,
+                reason="OUTSIDE_CANTEEN_HOURS",
+                message="Canteen pickup hours are 8:30 AM to 6:30 PM.",
+                slot_id="",
+                order_complexity=order_complexity,
+                required_lead_minutes=required_lead,
+                nearest_slots=nearest,
+            ),
+            None,
+            None,
+        )
+
+    # Align start down to 5-min kitchen bucket boundary overlapping [start_dt, end_dt)
+    aligned_start = start_dt.replace(minute=(start_dt.minute // 5) * 5)
+    overlapping_slots = session.exec(
+        select(TimeSlot)
+        .where(TimeSlot.outlet == outlet)
+        .where(TimeSlot.start_time >= aligned_start)
+        .where(TimeSlot.start_time < end_dt)
+        .order_by(TimeSlot.start_time)
+    ).all()
+
+    eligible_views: list[TimeSlotRead] = []
+    block_reasons: list[str] = []
+    for slot in overlapping_slots:
+        view = serialize_slot(
+            slot,
+            order_complexity=order_complexity,
+            earliest_allowed=earliest_allowed,
+            now=now,
+        )
+        if view.is_eligible:
+            eligible_views.append(view)
+        elif view.block_reason:
+            block_reasons.append(view.block_reason)
+
+    window_label = format_slot_label(start_dt, end_dt)
+    if eligible_views:
+        # Prefer earliest open 5-min window inside the custom range
+        chosen = eligible_views[0]
+        return (
+            SlotCheckResponse(
+                eligible=True,
+                reason=None,
+                message=f"Window {window_label} available ({chosen.remaining_points} pts free).",
+                slot_id=chosen.slot_id,
+                window_label=window_label,
+                available_points=chosen.remaining_points,
+                order_complexity=order_complexity,
+                required_lead_minutes=required_lead,
+                nearest_slots=[],
+            ),
+            start_dt,
+            end_dt,
+        )
+
+    reason = "SLOT_FULL"
+    if block_reasons and all(r in ("SLOT_PAST", "INSUFFICIENT_PREP_TIME") for r in block_reasons):
+        reason = "INSUFFICIENT_PREP_TIME" if "INSUFFICIENT_PREP_TIME" in block_reasons else "SLOT_PAST"
+
+    nearest = find_nearest_eligible_slots(
+        session,
+        target_start=max(start_dt, earliest_allowed),
+        order_complexity=order_complexity,
+        max_prep_minutes=max_prep_minutes,
+        now=now,
+        outlet=outlet,
+    )
+    msg_map = {
+        "SLOT_PAST": f"Window {window_label} has already passed.",
+        "INSUFFICIENT_PREP_TIME": (
+            f"Needs {required_lead} min prep + buffer — earliest pickup starts at "
+            f"{earliest_allowed.strftime('%-I:%M %p')}."
+        ),
+        "SLOT_FULL": f"All kitchen capacity in {window_label} is full.",
+    }
+    return (
+        SlotCheckResponse(
+            eligible=False,
+            reason=reason,
+            message=msg_map.get(reason, "Selected pickup window is unavailable."),
+            slot_id="",
+            window_label=window_label,
+            available_points=0,
+            order_complexity=order_complexity,
+            required_lead_minutes=required_lead,
+            nearest_slots=nearest,
+        ),
+        start_dt,
+        end_dt,
     )
 
 
@@ -180,27 +366,58 @@ def book_order_atomically(
     session: Session,
     payload: OrderCreate,
 ) -> tuple[Order, TimeSlot]:
-    """Validate slot rules, reserve capacity atomically, and create Order + signed QR."""
+    """Validate slot/window rules, reserve capacity atomically, and create Order + signed QR."""
     settings = get_settings()
     now = normalize_canteen_dt(payload.reference_time) or settings.default_reference_time()
 
     total_price, total_complexity, max_prep, resolved = compute_cart_metrics(
         session, payload.items
     )
-    check = evaluate_slot_eligibility(
-        session,
-        slot_id=payload.slot_id,
-        order_complexity=total_complexity,
-        max_prep_minutes=max_prep,
-        reference_time=now,
-    )
-    if not check.eligible:
+    for dish, _, _ in resolved:
+        if dish.outlet != payload.outlet:
+            raise ApiError(
+                status_code=400,
+                error_code="OUTLET_MISMATCH",
+                message=f"{dish.name} does not belong to outlet '{payload.outlet}'.",
+            )
+
+    custom_start: datetime | None = None
+    custom_end: datetime | None = None
+
+    if payload.pickup_from and payload.pickup_to:
+        check, custom_start, custom_end = evaluate_custom_window_eligibility(
+            session=session,
+            outlet=payload.outlet,
+            pickup_from=payload.pickup_from,
+            pickup_to=payload.pickup_to,
+            order_complexity=total_complexity,
+            max_prep_minutes=max_prep,
+            reference_time=now,
+        )
+        target_slot_id = check.slot_id
+    elif payload.slot_id:
+        check = evaluate_slot_eligibility(
+            session,
+            slot_id=payload.slot_id,
+            order_complexity=total_complexity,
+            max_prep_minutes=max_prep,
+            reference_time=now,
+        )
+        target_slot_id = payload.slot_id
+    else:
+        raise ApiError(
+            status_code=422,
+            error_code="MISSING_PICKUP_WINDOW",
+            message="Provide either slot_id or custom pickup_from and pickup_to times.",
+        )
+
+    if not check.eligible or not target_slot_id:
         raise ApiError(
             status_code=409,
             error_code=check.reason or "SLOT_UNAVAILABLE",
             message=check.message,
             details={
-                "slot_id": payload.slot_id,
+                "slot_id": target_slot_id,
                 "order_complexity": total_complexity,
                 "required_lead_minutes": check.required_lead_minutes,
                 "nearest_slots": [s.model_dump(mode="json") for s in check.nearest_slots],
@@ -210,7 +427,7 @@ def book_order_atomically(
     # Atomic SQL UPDATE prevents double-booking under concurrent requests.
     stmt = (
         update(TimeSlot)
-        .where(TimeSlot.slot_id == payload.slot_id)
+        .where(TimeSlot.slot_id == target_slot_id)
         .where(TimeSlot.status != "CLOSED")
         .where(TimeSlot.used_capacity_points + total_complexity <= TimeSlot.max_capacity_points)
         .values(used_capacity_points=TimeSlot.used_capacity_points + total_complexity)
@@ -220,7 +437,7 @@ def book_order_atomically(
         session.rollback()
         refreshed_check = evaluate_slot_eligibility(
             session,
-            slot_id=payload.slot_id,
+            slot_id=target_slot_id,
             order_complexity=total_complexity,
             max_prep_minutes=max_prep,
             reference_time=now,
@@ -230,14 +447,14 @@ def book_order_atomically(
             error_code=refreshed_check.reason or "SLOT_FULL",
             message=refreshed_check.message,
             details={
-                "slot_id": payload.slot_id,
+                "slot_id": target_slot_id,
                 "nearest_slots": [
                     s.model_dump(mode="json") for s in refreshed_check.nearest_slots
                 ],
             },
         )
 
-    slot = session.get(TimeSlot, payload.slot_id)
+    slot = session.get(TimeSlot, target_slot_id)
     assert slot is not None
     session.refresh(slot)
     if slot.used_capacity_points >= slot.max_capacity_points:
@@ -249,7 +466,10 @@ def book_order_atomically(
         student_id=payload.student_id,
         student_name=payload.student_name,
         raw_input_text=payload.raw_input_text,
+        outlet=slot.outlet,
         slot_id=slot.slot_id,
+        custom_start_time=custom_start,
+        custom_end_time=custom_end,
         total_price_inr=total_price,
         total_complexity=total_complexity,
         status="CONFIRMED",
@@ -272,11 +492,12 @@ def book_order_atomically(
             )
         )
 
+    effective_end = custom_end or slot.end_time
     payload_b64, sig_hex, _ = sign_qr_token(
         order_id=order.id,
         order_code=order.order_code,
         slot_id=slot.slot_id,
-        slot_end=slot.end_time,
+        slot_end=effective_end,
         secret=settings.qr_secret,
         grace_minutes=settings.qr_grace_minutes,
     )
