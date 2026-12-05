@@ -142,6 +142,14 @@ def _sign_session_token(user: UserAccount) -> str:
     return f"{payload_b64}.{sig}"
 
 
+def _outlet_for_user(user: UserAccount) -> str:
+    if user.username == "CAFE 1":
+        return "cafe_1"
+    if user.username == "CAFE 2":
+        return "cafe_2"
+    return "canteen"
+
+
 def build_session_response(user: UserAccount, token: str | None = None) -> AuthSessionResponse:
     """Convert a UserAccount into an AuthSessionResponse with allowed views."""
     default_view, allowed_views = _views_for_user(user.portal, user.staff_role)
@@ -152,6 +160,7 @@ def build_session_response(user: UserAccount, token: str | None = None) -> AuthS
         user_id=user.username,
         display_name=user.display_name,
         staff_role=user.staff_role,
+        outlet=_outlet_for_user(user),
         default_view=default_view,
         allowed_views=allowed_views,
     )
