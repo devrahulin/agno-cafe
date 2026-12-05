@@ -19,12 +19,15 @@ class OrderItemCreate(BaseModel):
 
 
 class OrderCreate(BaseModel):
-    """Request payload for atomic slot-validated order checkout."""
+    """Request payload for atomic slot- or range-validated order checkout."""
 
     student_id: str = "25901"
     student_name: str = "Student 25901"
     raw_input_text: str = ""
-    slot_id: str
+    outlet: str = "canteen"
+    slot_id: str | None = None
+    pickup_from: str | None = None
+    pickup_to: str | None = None
     items: list[OrderItemCreate] = Field(min_length=1)
     reference_time: datetime | None = None
 
@@ -49,6 +52,9 @@ class OrderRead(BaseModel):
     student_id: str
     student_name: str
     raw_input_text: str
+    outlet: str = "canteen"
+    outlet_label: str = "Canteen"
+    pickup_location: str = "College Canteen — Express Pickup Counter"
     slot_id: str
     slot_label: str
     slot_end_time: datetime
