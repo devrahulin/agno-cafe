@@ -14,7 +14,7 @@ def test_qr_verify_success_and_replay_rejection(
     client, db_session: Session, ref_time: datetime
 ) -> None:
     """Valid token marks order PICKED_UP once and rejects replay attempts."""
-    chai = db_session.exec(select(MenuItem).where(MenuItem.slug == "masala-chai")).one()
+    chai = db_session.exec(select(MenuItem).where(MenuItem.slug == "tea-coffee")).one()
     slot_id = ref_time.replace(hour=13, minute=20).strftime("%Y-%m-%dT%H:%M")
 
     res = client.post(
@@ -55,7 +55,7 @@ def test_qr_verify_success_and_replay_rejection(
 
 def test_qr_tamper_rejected(client, db_session: Session, ref_time: datetime) -> None:
     """Altering any character of payload or signature fails HMAC check."""
-    samosa = db_session.exec(select(MenuItem).where(MenuItem.slug == "samosa")).one()
+    samosa = db_session.exec(select(MenuItem).where(MenuItem.slug == "veg-samosa")).one()
     slot_id = ref_time.replace(hour=13, minute=20).strftime("%Y-%m-%dT%H:%M")
 
     res = client.post(
@@ -86,7 +86,7 @@ def test_qr_grace_window_boundary(
     client, db_session: Session, ref_time: datetime
 ) -> None:
     """Token remains valid up to slot_end + 10 min and expires at +11 min."""
-    samosa = db_session.exec(select(MenuItem).where(MenuItem.slug == "samosa")).one()
+    samosa = db_session.exec(select(MenuItem).where(MenuItem.slug == "veg-samosa")).one()
     slot_start = ref_time.replace(hour=13, minute=20)
     slot_end = slot_start + timedelta(minutes=5)  # 13:25
 
