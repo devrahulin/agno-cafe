@@ -14,7 +14,7 @@ from sqlmodel import Session
 from app.config import get_settings
 from app.db.database import engine, init_db
 from app.db.seeder import seed_phase1_data
-from app.routers import auth, kds, menu, nlp, orders, slots
+from app.routers import analytics, auth, kds, menu, nlp, orders, slots
 from app.schemas.common import ApiError, ErrorResponse
 
 
@@ -90,6 +90,7 @@ def create_app() -> FastAPI:
     app.include_router(orders.router)
     app.include_router(kds.router)
     app.include_router(nlp.router)
+    app.include_router(analytics.router)
 
     return app
 
