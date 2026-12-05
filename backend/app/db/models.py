@@ -14,6 +14,7 @@ class MenuItem(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     slug: str = Field(index=True, unique=True)
     name: str
+    outlet: str = Field(default="canteen", index=True)
     category: str = Field(index=True)
     price_inr: int
     prep_minutes: int
@@ -29,6 +30,7 @@ class TimeSlot(SQLModel, table=True):
     __tablename__ = "time_slots"
 
     slot_id: str = Field(primary_key=True)
+    outlet: str = Field(default="canteen", index=True)
     start_time: datetime = Field(index=True, sa_type=DateTime(timezone=False))
     end_time: datetime = Field(sa_type=DateTime(timezone=False))
     max_capacity_points: int = Field(default=25)
@@ -46,7 +48,14 @@ class Order(SQLModel, table=True):
     student_id: str = Field(index=True)
     student_name: str
     raw_input_text: str = Field(default="")
+    outlet: str = Field(default="canteen", index=True)
     slot_id: str = Field(foreign_key="time_slots.slot_id", index=True)
+    custom_start_time: datetime | None = Field(
+        default=None, sa_type=DateTime(timezone=False)
+    )
+    custom_end_time: datetime | None = Field(
+        default=None, sa_type=DateTime(timezone=False)
+    )
     total_price_inr: int
     total_complexity: int
     status: str = Field(
