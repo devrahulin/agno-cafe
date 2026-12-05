@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from sqlmodel import Session, select
 
 from app.config import get_settings
+from app.db.menu_catalog import OUTLET_LABELS, OUTLET_PICKUP_LOCATIONS
 from app.db.models import MenuItem, Order, OrderItem, TimeSlot
 from app.schemas.menu import MenuItemRead
 from app.schemas.order import OrderItemRead, OrderRead
@@ -28,6 +29,7 @@ def serialize_menu_item(item: MenuItem) -> MenuItemRead:
         id=item.id,
         slug=item.slug,
         name=item.name,
+        outlet=item.outlet,
         category=item.category,
         price_inr=item.price_inr,
         prep_minutes=item.prep_minutes,
@@ -67,6 +69,7 @@ def serialize_slot(
 
     return TimeSlotRead(
         slot_id=slot.slot_id,
+        outlet=slot.outlet,
         start_time=slot.start_time,
         end_time=slot.end_time,
         label=format_slot_label(slot.start_time, slot.end_time),
@@ -117,10 +120,14 @@ def serialize_order(
             )
         )
 
-    slot_end = slot.end_time if slot else order.created_at
-    slot_label = (
-        format_slot_label(slot.start_time, slot.end_time) if slot else order.slot_id
-    )
+    if order.custom_start_time is not None and order.custom_end_time is not None:
+        slot_end = order.custom_end_time
+        slot_label = format_slot_label(order.custom_start_time, order.custom_end_time)
+    else:
+        slot_end = slot.end_time if slot else order.created_at
+        slot_label = (
+            format_slot_label(slot.start_time, slot.end_time) if slot else order.slot_id
+        )
     grace_expires_at = slot_end + timedelta(minutes=settings.qr_grace_minutes)
     qr_token = f"{order.qr_payload}.{order.qr_signature}" if order.qr_payload else ""
 
@@ -130,6 +137,11 @@ def serialize_order(
         student_id=order.student_id,
         student_name=order.student_name,
         raw_input_text=order.raw_input_text,
+        outlet=order.outlet,
+        outlet_label=OUTLET_LABELS.get(order.outlet, order.outlet),
+        pickup_location=OUTLET_PICKUP_LOCATIONS.get(
+            order.outlet, f"{order.outlet} Counter"
+        ),
         slot_id=order.slot_id,
         slot_label=slot_label,
         slot_end_time=slot_end,
