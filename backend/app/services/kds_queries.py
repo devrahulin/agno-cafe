@@ -17,6 +17,7 @@ from app.services.serializers import format_slot_label, serialize_order
 def build_kds_snapshot(
     session: Session,
     reference_time: datetime | None = None,
+    outlet: str = "canteen",
 ) -> KdsBatchesResponse:
     """Group orders into 5-minute KDS columns with dish-level batch breakdowns."""
     settings = get_settings()
@@ -29,12 +30,17 @@ def build_kds_snapshot(
 
     active_orders = session.exec(
         select(Order)
+        .where(Order.outlet == outlet)
         .where(Order.status.in_(["CONFIRMED", "PREPARING", "READY", "HOLD_EXPIRED"]))  # type: ignore[attr-defined]
         .order_by(Order.created_at)
     ).all()
     active_slot_ids = {o.slot_id for o in active_orders}
 
-    slots = session.exec(select(TimeSlot).order_by(TimeSlot.start_time)).all()
+    slots = session.exec(
+        select(TimeSlot)
+        .where(TimeSlot.outlet == outlet)
+        .order_by(TimeSlot.start_time)
+    ).all()
     visible_slots = [
         s
         for s in slots
