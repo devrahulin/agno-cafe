@@ -34,5 +34,6 @@ class AuthSessionResponse(BaseModel):
     user_id: str
     display_name: str
     staff_role: str
+    outlet: str = "canteen"
     default_view: AppViewType
     allowed_views: list[AppViewType]
