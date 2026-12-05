@@ -9,8 +9,8 @@
 
 - **Entry Screen (`LoginView`):**
   - Clean dual-portal card on Warm Campus Paper (`#FAF8F5`) with a **2-Tab Portal Toggle** (`Student Login` in Saffron vs. `Cafe Login` in Dark Kitchen Slate).
-  - **Student Login:** Roll ID + PIN sign-in (seeded `25901`–`25975`, password `0007`), `New Student` self-registration toggle, and 1-click demo student buttons (`25901`, `25902`, `25975`).
-  - **Cafe Login:** Staff/Manager ID + password sign-in and 1-click demo staff cards (`cafe 1`, `cafe 2`, `canteen`, password `admin`).
+  - **Student Login:** Roll ID + password sign-in (`25901`–`25975`) and `New Student` self-registration toggle.
+  - **Cafe Login:** Staff/Manager ID + password sign-in (`cafe 1`, `cafe 2`, `canteen`).
 - **Top Navigation Bar (`56px` height, authenticated):**
   - Left: **Agno Food** brand mark + live simulated canteen clock (`12:55 PM • Peak Break` with `+5m` and reset controls).
   - Center: For **Cafe** sessions, a **2-Pill Workspace Switcher** (`Kitchen KDS` | `Manager`); for **Student** sessions, a signed-in Roll ID badge (`Student 25901 (25901)`).
@@ -74,15 +74,13 @@ Mobile-first centered container (`max-width: 720px` on desktop, full-bleed cards
 3. **Browsable Quick-Add Menu & Persistent Active Cart:**
    - Compact category-filterable grid of the 18 canteen dishes with price, prep time, complexity badge, and `+ Add` button.
    - **Active Cart Panel:** Aggregates items added from voice, text, or menu taps (merging matching `menu_item_id + modifiers`), showing live item count, total ₹, total complexity points, quantity steppers, and `"Clear Cart"`.
-4. **5-Minute Slot Selector Grid:**
-   - Horizontal scrollable pills showing `1:05`, `1:10`, `1:15`, `1:20`..., dynamically gated by the Active Cart's total complexity points and `max(prep_minutes)`.
-   - Each pill shows remaining capacity bar (`18/25 pts`) and state:
-     - **Open** (white/emerald border)
-     - **Selected** (solid saffron ring + tint)
-     - **Blocked: Prep Lead Time** (muted + lock icon, tooltip `"Needs 8 min prep"`)
-     - **Throttled / Full** (red-tinted disabled state; if this was the requested slot, an inline alert highlights **"1:15 slot is at kitchen capacity — nearest open slots: 1:20, 1:25"** with 1-click switch).
+4. **Custom Pickup Time Window Picker (`From` → `To`):**
+   - Replaces fixed 5-minute pill buttons with two custom `<input type="time">` controls (**From** and **To**, plus quick `10m`/`15m`/`30m`/`45m` span helpers) and 12-hour window preview (`8:30 AM – 6:30 PM`).
+   - Live availability indicator evaluates the custom range dynamically against kitchen prep lead time and 5-minute capacity buckets:
+     - **Eligible:** Emerald confirmation bar (`1:10 PM - 1:25 PM (15 min) • 25 pts free`).
+     - **Blocked / Full / Invalid Range:** Red alert explaining why (e.g., inverted range, too soon for dish prep time, or kitchen full) with 1-click **"Switch to <time> (<X> pts free)"** fallback buttons.
 5. **Express QR Pickup Pass & Post-Meal Review:**
-   - After simulated checkout (`Pay ₹150 (Demo)`), transitions smoothly into a **High-Contrast QR Pass Card**: large scannable QR code, Order Code (`#AF-104`), Pickup Window (`1:15 – 1:20 PM`), Grace Countdown (`Valid until 1:30 PM`), and live status pill synced via SSE (`CONFIRMED` → `PREPARING` → `READY` → `PICKED_UP`).
+   - After simulated checkout (`Pay ₹150 (Demo)`), transitions smoothly into a **High-Contrast QR Pass Card**: explicit **"Order Confirmed • Pickup Instructions"** box telling the student both **when** (`1:10 – 1:25 PM`, grace until `1:35 PM`) and **where** (`College Canteen — Express Pickup Counter` or `Cafe 1 — St. Agnes Student Service Centre Counter`), scannable QR code, Order Code (`#AF-104`), and live status pill synced via SSE (`CONFIRMED` → `PREPARING` → `READY` → `PICKED_UP`).
    - Collapsible **Quick Meal Review** drawer on picked-up orders to test live ABSA extraction.
 
 ### 3.2 Kitchen Display System (`/kds`)
