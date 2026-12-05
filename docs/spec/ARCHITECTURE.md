@@ -164,16 +164,16 @@ Allowed aspects: `food_quality`, `temperature`, `portion_size`, `price`, `wait_t
 
 ## 5. Operational Engines
 
-### 5.1 5-Minute Slot Load Balancer (`services/slot_balancer.py`)
-- **Bucket granularity:** Fixed 5-minute intervals during canteen hours (e.g., `08:30` to `18:30`).
-- **Whole-order rule:** All items in an order share a single pickup `slot_id`.
+### 5.1 Custom Pickup Window & 5-Minute Slot Load Balancer (`services/slot_balancer.py`)
+- **Custom Student Range + Kitchen Bucket Granularity:** Students pick an arbitrary `From` → `To` pickup window (5 to 120 minutes) within canteen hours (`08:30` to `18:30`). The load balancer maps that window onto fixed 5-minute kitchen capacity buckets for batched prep and load smoothing.
+- **Whole-order rule:** All items in an order share an eligible internal `slot_id` within the chosen `From`–`To` range (storing exact `custom_start_time` and `custom_end_time` on `Order` for display and QR expiry).
 - **Prep lead-time gate:** `earliest_slot_start >= now + max(item.prep_minutes) + 2 min buffer`.
-- **Complexity check:** Order complexity = `sum(item.complexity_weight * qty)`. A slot is valid iff `slot.used_capacity_points + order_complexity <= slot.max_capacity_points` (default `25`).
-- **Rejection & suggestion:** If the requested slot is past lead-time or over capacity, return `eligible: false`, a human-readable `reason` (`SLOT_FULL` | `INSUFFICIENT_PREP_TIME`), and the **top 3 nearest eligible slots** ordered by proximity.
+- **Complexity check:** Order complexity = `sum(item.complexity_weight * qty)`. A bucket is valid iff `slot.used_capacity_points + order_complexity <= slot.max_capacity_points` (default `25`).
+- **Rejection & suggestion:** If no 5-minute bucket inside the chosen window passes lead-time and capacity checks, return `eligible: false`, a human-readable `reason` (`INVALID_TIME_RANGE` | `OUTSIDE_CANTEEN_HOURS` | `SLOT_FULL` | `INSUFFICIENT_PREP_TIME`), and the **top 3 nearest eligible slots** ordered by proximity.
 - **Concurrency safety:** Slot capacity check + `Order` creation execute inside a single SQLite transaction (`BEGIN IMMEDIATE`) to avoid double-booking under concurrent requests.
 
 ### 5.2 Express QR Verification (`services/qr_tokens.py`)
-- **Payload:** `{ "order_id": int, "order_code": str, "slot_id": str, "exp_ts": int }`, where `exp_ts = slot_end_ts + 600` (10-minute grace window).
+- **Payload:** `{ "order_id": int, "order_code": str, "slot_id": str, "exp_ts": int }`, where `exp_ts = effective_end_ts + 600` (`custom_end_time` or `slot_end_time`, plus 10-minute grace window).
 - **Signature:** Base64url-encoded JSON + `.` + `HMAC-SHA256(payload, QR_SECRET)`.
 - **Verification logic:**
   1. Constant-time signature check (`hmac.compare_digest`). Invalid → `INVALID_SIGNATURE`.
