@@ -37,12 +37,42 @@ def build_engine(db_url: str | None = None) -> Engine:
 engine = build_engine()
 
 
+def _ensure_sqlite_outlet_columns(eng: Engine) -> None:
+    """Safely add new prototype columns when upgrading an existing SQLite DB."""
+    if not str(eng.url).startswith("sqlite"):
+        return
+    with eng.begin() as conn:
+        for table_name in ("menu_items", "time_slots", "orders"):
+            cols = {
+                row[1]
+                for row in conn.exec_driver_sql(f"PRAGMA table_info({table_name})").fetchall()
+            }
+            if cols and "outlet" not in cols:
+                conn.exec_driver_sql(
+                    f"ALTER TABLE {table_name} ADD COLUMN outlet VARCHAR NOT NULL DEFAULT 'canteen'"
+                )
+                conn.exec_driver_sql(
+                    f"CREATE INDEX IF NOT EXISTS ix_{table_name}_outlet ON {table_name} (outlet)"
+                )
+            if table_name == "orders" and cols:
+                if "custom_start_time" not in cols:
+                    conn.exec_driver_sql(
+                        "ALTER TABLE orders ADD COLUMN custom_start_time DATETIME"
+                    )
+                if "custom_end_time" not in cols:
+                    conn.exec_driver_sql(
+                        "ALTER TABLE orders ADD COLUMN custom_end_time DATETIME"
+                    )
+
+
 def init_db(target_engine: Engine | None = None) -> None:
-    """Create all SQLModel database tables."""
+    """Create all SQLModel database tables and apply safe prototype migrations."""
     # Ensure all models are imported before metadata creation.
     from app.db import models  # noqa: F401
 
-    SQLModel.metadata.create_all(target_engine or engine)
+    eng = target_engine or engine
+    SQLModel.metadata.create_all(eng)
+    _ensure_sqlite_outlet_columns(eng)
 
 
 def get_session() -> Generator[Session, None, None]:
