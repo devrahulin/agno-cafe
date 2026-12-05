@@ -122,8 +122,12 @@ export default function App() {
             student={{ id: session.user_id, name: session.display_name }}
           />
         )}
-        {activeView === "kds" && <KdsView referenceTime={referenceTime} />}
-        {activeView === "manager" && <ManagerView referenceTime={referenceTime} />}
+        {activeView === "kds" && (
+          <KdsView referenceTime={referenceTime} outlet={session.outlet ?? "canteen"} />
+        )}
+        {activeView === "manager" && (
+          <ManagerView referenceTime={referenceTime} outlet={session.outlet ?? "canteen"} />
+        )}
       </main>
     </div>
   );
