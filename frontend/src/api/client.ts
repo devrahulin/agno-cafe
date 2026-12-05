@@ -5,6 +5,7 @@ import type {
   KdsBatchesResponse,
   MenuItemRead,
   OrderRead,
+  OutletId,
   ParseOrderResponse,
   PortalType,
   QrVerifyResponse,
@@ -71,14 +72,19 @@ export const api = {
       headers: { Authorization: `Bearer ${token}` },
     }),
 
-  getMenu: () => requestJson<MenuItemRead[]>("/api/menu"),
+  getMenu: (outlet?: OutletId) => {
+    const q = outlet ? `?outlet=${encodeURIComponent(outlet)}` : "";
+    return requestJson<MenuItemRead[]>(`/api/menu${q}`);
+  },
 
   getSlots: (params: {
+    outlet?: OutletId;
     orderComplexity: number;
     maxPrepMinutes: number;
     referenceTime?: string;
   }) => {
     const q = new URLSearchParams({
+      outlet: params.outlet ?? "canteen",
       order_complexity: String(params.orderComplexity),
       max_prep_minutes: String(params.maxPrepMinutes),
     });
@@ -87,7 +93,10 @@ export const api = {
   },
 
   checkSlot: (payload: {
-    slot_id: string;
+    slot_id?: string | null;
+    pickup_from?: string | null;
+    pickup_to?: string | null;
+    outlet?: OutletId;
     items: Array<{ menu_item_id: number; quantity: number }>;
     reference_time?: string;
   }) =>
@@ -96,7 +105,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  parseOrder: (payload: { text: string; reference_time?: string }) =>
+  parseOrder: (payload: { text: string; outlet?: OutletId; reference_time?: string }) =>
     requestJson<ParseOrderResponse>("/api/nlp/parse-order", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -106,7 +115,10 @@ export const api = {
     student_id: string;
     student_name: string;
     raw_input_text: string;
-    slot_id: string;
+    outlet?: OutletId;
+    slot_id?: string | null;
+    pickup_from?: string | null;
+    pickup_to?: string | null;
     reference_time?: string;
     items: Array<{ menu_item_id: number; quantity: number; modifiers: string[] }>;
   }) =>
@@ -126,15 +138,44 @@ export const api = {
       body: JSON.stringify({ status }),
     }),
 
-  getKdsBatches: (referenceTime?: string) => {
-    const q = referenceTime
-      ? `?reference_time=${encodeURIComponent(referenceTime)}`
-      : "";
-    return requestJson<KdsBatchesResponse>(`/api/kds/batches${q}`);
+  getKdsBatches: (outlet: OutletId = "canteen", referenceTime?: string) => {
+    const q = new URLSearchParams({ outlet });
+    if (referenceTime) q.set("reference_time", referenceTime);
+    return requestJson<KdsBatchesResponse>(`/api/kds/batches?${q.toString()}`);
   },
 
   verifyQr: (payload: { token: string; reference_time?: string }) =>
     requestJson<QrVerifyResponse>("/api/kds/verify-qr", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  submitReview: (payload: { menu_item_id: number; order_id?: number; raw_text: string }) =>
+    requestJson<import("../types/api").ReviewRead>("/api/reviews", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getAbsaAnalytics: (outlet: OutletId = "canteen") =>
+    requestJson<import("../types/api").AbsaSummaryResponse>(
+      `/api/analytics/absa?outlet=${encodeURIComponent(outlet)}`
+    ),
+
+  listNotices: () => requestJson<import("../types/api").CampusNoticeRead[]>("/api/notices"),
+
+  parseNotice: (payload: { title?: string; raw_text: string; save?: boolean }) =>
+    requestJson<import("../types/api").CampusNoticeRead>("/api/notices/parse", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getForecast: (outlet: OutletId = "canteen") =>
+    requestJson<import("../types/api").ForecastResponse>(
+      `/api/analytics/forecast?outlet=${encodeURIComponent(outlet)}`
+    ),
+
+  simulateQueue: (payload: { surge_students: number; slot_capacity_points: number }) =>
+    requestJson<import("../types/api").QueueSimResponse>("/api/analytics/simulate-queue", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
