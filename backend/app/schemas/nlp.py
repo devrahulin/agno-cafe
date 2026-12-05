@@ -11,6 +11,7 @@ class ParseOrderRequest(BaseModel):
     """Code-mixed text or voice transcript sent for intent & slot extraction."""
 
     text: str = Field(min_length=1, max_length=500)
+    outlet: str = "canteen"
     reference_time: datetime | None = None
 
 
