@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlmodel import Session, select
 
 from app.db.database import get_session
@@ -18,7 +18,11 @@ router = APIRouter(prefix="/api/menu", tags=["menu"])
 @router.get("", response_model=list[MenuItemRead])
 def list_menu(
     session: Annotated[Session, Depends(get_session)],
+    outlet: Annotated[str | None, Query()] = None,
 ) -> list[MenuItemRead]:
-    """Return all curated canteen menu items sorted by category and ID."""
-    items = session.exec(select(MenuItem).order_by(MenuItem.id)).all()
+    """Return curated menu items, optionally filtered by outlet ('canteen', 'cafe_1', 'cafe_2')."""
+    stmt = select(MenuItem).order_by(MenuItem.id)
+    if outlet:
+        stmt = stmt.where(MenuItem.outlet == outlet)
+    items = session.exec(stmt).all()
     return [serialize_menu_item(item) for item in items]
