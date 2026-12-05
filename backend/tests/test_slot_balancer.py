@@ -10,7 +10,12 @@ from sqlmodel import Session, select
 from app.db.models import MenuItem, TimeSlot
 from app.schemas.common import ApiError
 from app.schemas.order import OrderCreate, OrderItemCreate
-from app.services.slot_balancer import book_order_atomically, evaluate_slot_eligibility
+from app.services.serializers import serialize_order
+from app.services.slot_balancer import (
+    book_order_atomically,
+    evaluate_custom_window_eligibility,
+    evaluate_slot_eligibility,
+)
 
 
 def _slot_id(ref_time: datetime, hh: int, mm: int) -> str:
@@ -46,18 +51,18 @@ def test_capacity_throttling_blocks_overload_and_suggests_alternatives(
     client, db_session: Session, ref_time: datetime
 ) -> None:
     """Filling a 25-pt slot throttles it and rejects the next over-cap order with 409."""
-    chole = db_session.exec(select(MenuItem).where(MenuItem.slug == "chole-bhature")).one()
+    biriyani = db_session.exec(select(MenuItem).where(MenuItem.slug == "biriyani")).one()
     target_slot = _slot_id(ref_time, 13, 25)  # Empty 25-pt slot
 
-    # Book 5 Chole Bhature -> 5 * 5 = 25 points (fills slot completely)
+    # Book 5 Biriyani -> 5 * 5 = 25 points (fills slot completely)
     r1 = client.post(
         "/api/orders",
         json={
-            "student_id": "STU-201",
-            "student_name": "Riya K.",
+            "student_id": "25901",
+            "student_name": "Student 25901",
             "slot_id": target_slot,
             "reference_time": ref_time.isoformat(),
-            "items": [{"menu_item_id": chole.id, "quantity": 5, "modifiers": []}],
+            "items": [{"menu_item_id": biriyani.id, "quantity": 5, "modifiers": []}],
         },
     )
     assert r1.status_code == 201
@@ -71,11 +76,11 @@ def test_capacity_throttling_blocks_overload_and_suggests_alternatives(
     r2 = client.post(
         "/api/orders",
         json={
-            "student_id": "STU-202",
-            "student_name": "Vikram P.",
+            "student_id": "25902",
+            "student_name": "Student 25902",
             "slot_id": target_slot,
             "reference_time": ref_time.isoformat(),
-            "items": [{"menu_item_id": chole.id, "quantity": 1, "modifiers": []}],
+            "items": [{"menu_item_id": biriyani.id, "quantity": 1, "modifiers": []}],
         },
     )
     assert r2.status_code == 409
@@ -88,19 +93,20 @@ def test_concurrent_booking_never_overbooks_slot(
     test_engine, db_session: Session, ref_time: datetime
 ) -> None:
     """Two concurrent bookings competing for remaining capacity must serialize cleanly."""
-    chole = db_session.exec(select(MenuItem).where(MenuItem.slug == "chole-bhature")).one()
-    assert chole.id is not None
+    biriyani = db_session.exec(select(MenuItem).where(MenuItem.slug == "biriyani")).one()
+    assert biriyani.id is not None
+    biriyani_id = biriyani.id
     target_slot = _slot_id(ref_time, 13, 35)
 
     # First reserve 15 points (3 * 5) leaving exactly 10 points free
     book_order_atomically(
         db_session,
         OrderCreate(
-            student_id="STU-300",
-            student_name="Seed",
+            student_id="25903",
+            student_name="Student 25903",
             slot_id=target_slot,
             reference_time=ref_time,
-            items=[OrderItemCreate(menu_item_id=chole.id, quantity=3)],
+            items=[OrderItemCreate(menu_item_id=biriyani_id, quantity=3)],
         ),
     )
 
@@ -110,12 +116,12 @@ def test_concurrent_booking_never_overbooks_slot(
                 book_order_atomically(
                     thread_session,
                     OrderCreate(
-                        student_id=f"STU-30{idx}",
-                        student_name=f"User {idx}",
+                        student_id=f"2590{idx}",
+                        student_name=f"Student 2590{idx}",
                         slot_id=target_slot,
                         reference_time=ref_time,
                         # Each asks for 10 points (2 * 5), only ONE can fit!
-                        items=[OrderItemCreate(menu_item_id=chole.id, quantity=2)],
+                        items=[OrderItemCreate(menu_item_id=biriyani_id, quantity=2)],
                     ),
                 )
                 return True
@@ -132,3 +138,88 @@ def test_concurrent_booking_never_overbooks_slot(
     final_slot = db_session.get(TimeSlot, target_slot)
     assert final_slot is not None
     assert final_slot.used_capacity_points == 25
+
+
+def test_custom_window_rejects_inverted_or_short_range(
+    db_session: Session, ref_time: datetime
+) -> None:
+    """Custom pickup range must have To after From and span 5-120 minutes."""
+    dosa = db_session.exec(select(MenuItem).where(MenuItem.slug == "masala-dosa")).one()
+
+    inverted, _, _ = evaluate_custom_window_eligibility(
+        session=db_session,
+        outlet="canteen",
+        pickup_from="13:30",
+        pickup_to="13:15",
+        order_complexity=dosa.complexity_weight,
+        max_prep_minutes=dosa.prep_minutes,
+        reference_time=ref_time,
+    )
+    assert inverted.eligible is False
+    assert inverted.reason == "INVALID_TIME_RANGE"
+
+    too_short, _, _ = evaluate_custom_window_eligibility(
+        session=db_session,
+        outlet="canteen",
+        pickup_from="13:10",
+        pickup_to="13:13",
+        order_complexity=dosa.complexity_weight,
+        max_prep_minutes=dosa.prep_minutes,
+        reference_time=ref_time,
+    )
+    assert too_short.eligible is False
+    assert too_short.reason == "INVALID_TIME_RANGE"
+
+
+def test_custom_window_enforces_prep_lead_time(
+    db_session: Session, ref_time: datetime
+) -> None:
+    """Custom window starting too early fails prep lead-time gate with nearest alternatives."""
+    dosa = db_session.exec(select(MenuItem).where(MenuItem.slug == "masala-dosa")).one()
+
+    res, _, _ = evaluate_custom_window_eligibility(
+        session=db_session,
+        outlet="canteen",
+        pickup_from="12:55",
+        pickup_to="13:05",
+        order_complexity=dosa.complexity_weight,
+        max_prep_minutes=dosa.prep_minutes,
+        reference_time=ref_time,
+    )
+    assert res.eligible is False
+    assert res.reason == "INSUFFICIENT_PREP_TIME"
+    assert len(res.nearest_slots) == 3
+
+
+def test_custom_window_balances_into_open_bucket_inside_range(
+    db_session: Session, ref_time: datetime
+) -> None:
+    """A custom range picks the earliest eligible 5-min bucket while keeping user labels."""
+    biriyani = db_session.exec(select(MenuItem).where(MenuItem.slug == "biriyani")).one()
+    assert biriyani.id is not None
+    full_slot_id = _slot_id(ref_time, 13, 10)
+    full_slot = db_session.get(TimeSlot, full_slot_id)
+    assert full_slot is not None
+    full_slot.used_capacity_points = 25
+    db_session.add(full_slot)
+    db_session.commit()
+
+    order, chosen_slot = book_order_atomically(
+        db_session,
+        OrderCreate(
+            student_id="25901",
+            student_name="Student 25901",
+            outlet="canteen",
+            pickup_from="13:10",
+            pickup_to="13:20",
+            reference_time=ref_time,
+            items=[OrderItemCreate(menu_item_id=biriyani.id, quantity=2)],
+        ),
+    )
+
+    order_view = serialize_order(db_session, order)
+    assert chosen_slot.slot_id == _slot_id(ref_time, 13, 15)
+    assert order_view.slot_id == _slot_id(ref_time, 13, 15)
+    assert order_view.slot_label == "1:10 – 1:20 PM"
+    assert order_view.grace_expires_at.hour == 13
+    assert order_view.grace_expires_at.minute == 30
