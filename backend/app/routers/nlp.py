@@ -21,7 +21,9 @@ def parse_order(
     session: Annotated[Session, Depends(get_session)],
 ) -> ParseOrderResponse:
     """Extract dishes, quantities, modifiers, and target slot from informal input."""
-    menu_items = list(session.exec(select(MenuItem)).all())
+    menu_items = list(
+        session.exec(select(MenuItem).where(MenuItem.outlet == payload.outlet)).all()
+    )
     parser = get_order_parser()
     return parser.parse(
         text=payload.text,
