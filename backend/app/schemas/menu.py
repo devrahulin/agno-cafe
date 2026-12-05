@@ -11,6 +11,7 @@ class MenuItemRead(BaseModel):
     id: int
     slug: str
     name: str
+    outlet: str = "canteen"
     category: str
     price_inr: int
     prep_minutes: int
