@@ -4,7 +4,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
-  Lock,
+  MapPin,
   Mic,
   MicOff,
   Minus,
@@ -13,6 +13,7 @@ import {
   Search,
   ShoppingBag,
   Sparkles,
+  Store,
   Trash2,
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
@@ -21,15 +22,25 @@ import type {
   CartItem,
   MenuItemRead,
   OrderRead,
+  OutletId,
   ParsedOrderItem,
   ParseOrderResponse,
+  SlotCheckResponse,
   TimeSlotRead,
 } from "../types/api";
 import {
+  addMinutesHHMM,
   buildCartKey,
+  defaultPickupWindow,
+  extractHHMMFromIso,
   formatClockLabel,
+  formatHHMM12h,
   formatModifierLabel,
+  getOutletShortLabel,
+  getPickupPlaceLabel,
   mergeCartItems,
+  parseHHMMToMinutes,
+  validateCustomPickupRange,
 } from "../utils/cart";
 
 interface SpeechRecognitionAlternativeLike {
@@ -66,17 +77,46 @@ interface StudentViewProps {
   };
 }
 
-const QUICK_PROMPTS = [
-  "1 chai 2 samosa",
-  "2 masala dosa crispy, 1 chai kam sugar, 1:15 slot",
-  "1 paneer roll spicy aur 1 cold coffee",
+const QUICK_PROMPTS_BY_OUTLET: Record<OutletId, string[]> = {
+  canteen: [
+    "1 chai 2 samosa",
+    "2 masala dosa crispy, 1 tea kam sugar, 1:15 slot",
+    "1 kori rotti spicy aur 2 golibaje",
+  ],
+  cafe_1: [
+    "1 chicken roll 1 maggi",
+    "2 veg puffs, 1 coffee kam sugar, 1:15 slot",
+    "1 chicken burger aur 1 milkshake",
+  ],
+  cafe_2: [
+    "1 paneer makhani rumali rotti 2 punjabi samosa",
+    "1 chicken tikka roll spicy, 1 veg puff, 1:15 slot",
+    "1 shawarma extra mayo aur 1 egg roll",
+  ],
+};
+
+const OUTLET_OPTIONS: Array<{ id: OutletId; label: string }> = [
+  { id: "canteen", label: "Canteen" },
+  { id: "cafe_1", label: "Cafe 1" },
+  { id: "cafe_2", label: "Cafe 2" },
 ];
 
 export function StudentView({ referenceTime, student }: StudentViewProps) {
-  const [menu, setMenu] = useState<MenuItemRead[]>([]);
-  const [slots, setSlots] = useState<TimeSlotRead[]>([]);
-  const [cart, setCart] = useState<CartItem[]>([]);
-  const [selectedSlotId, setSelectedSlotId] = useState<string>("");
+  const [selectedOutlet, setSelectedOutlet] = useState<OutletId>("canteen");
+  const [allMenu, setAllMenu] = useState<MenuItemRead[]>([]);
+  const [cartsByOutlet, setCartsByOutlet] = useState<Record<OutletId, CartItem[]>>({
+    canteen: [],
+    cafe_1: [],
+    cafe_2: [],
+  });
+  const [pickupFrom, setPickupFrom] = useState<string>(
+    () => defaultPickupWindow(referenceTime).from
+  );
+  const [pickupTo, setPickupTo] = useState<string>(
+    () => defaultPickupWindow(referenceTime).to
+  );
+  const [rangeCheck, setRangeCheck] = useState<SlotCheckResponse | null>(null);
+  const [rangeChecking, setRangeChecking] = useState(false);
 
   const [inputText, setInputText] = useState("");
   const [autoAddHighConf, setAutoAddHighConf] = useState(true);
@@ -99,6 +139,12 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
   const [activeOrder, setActiveOrder] = useState<OrderRead | null>(null);
   const [recentOrders, setRecentOrders] = useState<OrderRead[]>([]);
   const [copiedToken, setCopiedToken] = useState(false);
+  const qrPassRef = useRef<HTMLElement | null>(null);
+  const [mealReviewText, setMealReviewText] = useState("");
+  const [mealReviewResult, setMealReviewResult] = useState<
+    import("../types/api").ReviewRead | null
+  >(null);
+  const [mealReviewLoading, setMealReviewLoading] = useState(false);
 
   const [isListening, setIsListening] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -110,6 +156,32 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
     };
     return win.SpeechRecognition || win.webkitSpeechRecognition || null;
   }, []);
+
+  const cart = cartsByOutlet[selectedOutlet];
+
+  const setCart = useCallback(
+    (updater: CartItem[] | ((prev: CartItem[]) => CartItem[])) => {
+      setCartsByOutlet((prev) => {
+        const current = prev[selectedOutlet];
+        const next = typeof updater === "function" ? updater(current) : updater;
+        return { ...prev, [selectedOutlet]: next };
+      });
+    },
+    [selectedOutlet]
+  );
+
+  const outletCounts = useMemo(() => {
+    const counts: Record<OutletId, number> = { canteen: 0, cafe_1: 0, cafe_2: 0 };
+    for (const item of allMenu) {
+      if (item.outlet in counts) counts[item.outlet] += 1;
+    }
+    return counts;
+  }, [allMenu]);
+
+  const menu = useMemo(
+    () => allMenu.filter((item) => item.outlet === selectedOutlet),
+    [allMenu, selectedOutlet]
+  );
 
   const menuById = useMemo(() => {
     const map = new Map<number, MenuItemRead>();
@@ -154,7 +226,7 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
         api.getMenu(),
         api.listOrders(student.id),
       ]);
-      setMenu(menuRes);
+      setAllMenu(menuRes);
       setRecentOrders(ordersRes);
       if (ordersRes.length > 0 && !activeOrder) {
         const live = ordersRes.find((o) =>
@@ -171,29 +243,57 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
     void loadMenuAndOrders();
   }, [loadMenuAndOrders]);
 
-  const loadSlots = useCallback(async () => {
-    try {
-      const nextSlots = await api.getSlots({
-        orderComplexity: cartSummary.totalComplexity,
-        maxPrepMinutes: cartSummary.maxPrep,
-        referenceTime,
-      });
-      setSlots(nextSlots);
+  const localRangeError = useMemo(
+    () => validateCustomPickupRange(pickupFrom, pickupTo),
+    [pickupFrom, pickupTo]
+  );
 
-      setSelectedSlotId((prev) => {
-        const currentStillOk = nextSlots.find((s) => s.slot_id === prev && s.is_eligible);
-        if (currentStillOk) return prev;
-        const firstOpen = nextSlots.find((s) => s.is_eligible);
-        return firstOpen ? firstOpen.slot_id : "";
+  const windowDurationMins = useMemo(() => {
+    const start = parseHHMMToMinutes(pickupFrom);
+    const end = parseHHMMToMinutes(pickupTo);
+    if (start === null || end === null || end <= start) return 0;
+    return end - start;
+  }, [pickupFrom, pickupTo]);
+
+  const checkSeqRef = useRef(0);
+
+  const checkCustomWindow = useCallback(async () => {
+    const seq = ++checkSeqRef.current;
+    if (localRangeError || cart.length === 0) {
+      setRangeCheck(null);
+      setRangeChecking(false);
+      if (cart.length === 0) setSlotAlert(null);
+      return;
+    }
+
+    setRangeChecking(true);
+    try {
+      const check = await api.checkSlot({
+        pickup_from: pickupFrom,
+        pickup_to: pickupTo,
+        outlet: selectedOutlet,
+        items: cart.map((c) => ({ menu_item_id: c.menu_item_id, quantity: c.quantity })),
+        reference_time: referenceTime,
       });
+      if (seq !== checkSeqRef.current) return;
+      setRangeCheck(check);
+      if (check.eligible) {
+        setSlotAlert(null);
+      } else {
+        setSlotAlert({ message: check.message, nearest: check.nearest_slots });
+      }
     } catch {
       // handled cleanly by error state on action
+    } finally {
+      if (seq === checkSeqRef.current) {
+        setRangeChecking(false);
+      }
     }
-  }, [cartSummary.totalComplexity, cartSummary.maxPrep, referenceTime]);
+  }, [localRangeError, cart, pickupFrom, pickupTo, selectedOutlet, referenceTime]);
 
   useEffect(() => {
-    void loadSlots();
-  }, [loadSlots]);
+    void checkCustomWindow();
+  }, [checkCustomWindow]);
 
   // Keep student's active QR pass status live via SSE
   useEffect(() => {
@@ -206,12 +306,12 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
           return orders.find((o) => o.id === prev.id) ?? prev;
         });
       });
-      void loadSlots();
+      void checkCustomWindow();
     };
     es.addEventListener("order_status_updated", refresh);
     es.addEventListener("order_created", refresh);
     return () => es.close();
-  }, [student.id, loadSlots]);
+  }, [student.id, checkCustomWindow]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -222,19 +322,16 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
 
   const applyRequestedSlotFromText = (hhmm: string | null) => {
     if (!hhmm) return;
-    const match = slots.find((s) => s.slot_id.endsWith(`T${hhmm}`));
-    if (!match) return;
-
-    if (match.is_eligible) {
-      setSelectedSlotId(match.slot_id);
-      setSlotAlert(null);
-    } else {
-      const nearest = slots.filter((s) => s.is_eligible).slice(0, 3);
-      setSlotAlert({
-        message: `${match.label} is unavailable (${match.block_reason ?? "throttled"}) — choose one of the nearest open windows:`,
-        nearest,
-      });
+    const duration = windowDurationMins >= 5 && windowDurationMins <= 120 ? windowDurationMins : 15;
+    let nextTo = addMinutesHHMM(hhmm, duration);
+    const fMin = parseHHMMToMinutes(hhmm);
+    const tMin = parseHHMMToMinutes(nextTo);
+    if (fMin !== null && tMin !== null && tMin - fMin < 5) {
+      nextTo = addMinutesHHMM(hhmm, 5);
     }
+    setPickupFrom(hhmm);
+    setPickupTo(nextTo);
+    setSlotAlert(null);
   };
 
   const runParse = async (textToParse: string) => {
@@ -247,6 +344,7 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
     try {
       const res = await api.parseOrder({
         text: trimmed,
+        outlet: selectedOutlet,
         reference_time: referenceTime,
       });
       setLastParse(res);
@@ -322,6 +420,48 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
     showToast(`Added ${summary} to cart`);
   };
 
+  const updateDraftQuantity = (idx: number, delta: number) => {
+    setDraftParsedItems((prev) =>
+      prev
+        .map((item, i) =>
+          i === idx ? { ...item, quantity: Math.min(20, item.quantity + delta) } : item
+        )
+        .filter((item) => item.quantity > 0)
+    );
+  };
+
+  const toggleDraftModifier = (idx: number, mod: string) => {
+    setDraftParsedItems((prev) =>
+      prev.map((item, i) => {
+        if (i !== idx) return item;
+        const exists = item.modifiers.includes(mod);
+        return {
+          ...item,
+          modifiers: exists
+            ? item.modifiers.filter((m) => m !== mod)
+            : [...item.modifiers, mod],
+        };
+      })
+    );
+  };
+
+  const resolveUnparsedWithDish = (dishId: number) => {
+    const dish = menuById.get(dishId);
+    if (!dish) return;
+    setDraftParsedItems((prev) => [
+      ...prev,
+      {
+        menu_item_id: dish.id,
+        dish_name: dish.name,
+        quantity: 1,
+        modifiers: [],
+        confidence: 1.0,
+        matched_span: dish.name,
+      },
+    ]);
+    setUnparsedTokens((prev) => prev.slice(1));
+  };
+
   const addMenuDishToCart = (dish: MenuItemRead) => {
     setCart((prev) =>
       mergeCartItems(prev, [{ menu_item_id: dish.id, quantity: 1, modifiers: [] }], menuById)
@@ -360,34 +500,29 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
     });
   };
 
-  const handleSlotClick = async (slot: TimeSlotRead) => {
-    if (cart.length === 0) {
-      if (slot.is_eligible) {
-        setSelectedSlotId(slot.slot_id);
-        setSlotAlert(null);
-      }
-      return;
-    }
+  const applyDurationPreset = (minutes: number) => {
+    const startMin = parseHHMMToMinutes(pickupFrom);
+    if (startMin === null) return;
+    setPickupTo(addMinutesHHMM(pickupFrom, minutes));
+    setSlotAlert(null);
+  };
 
-    try {
-      const check = await api.checkSlot({
-        slot_id: slot.slot_id,
-        items: cart.map((c) => ({ menu_item_id: c.menu_item_id, quantity: c.quantity })),
-        reference_time: referenceTime,
-      });
-      if (check.eligible) {
-        setSelectedSlotId(slot.slot_id);
-        setSlotAlert(null);
-      } else {
-        setSlotAlert({ message: check.message, nearest: check.nearest_slots });
-      }
-    } catch {
-      // ignore check error
+  const applySuggestedSlot = (alt: TimeSlotRead) => {
+    const nextFrom = extractHHMMFromIso(alt.start_time);
+    const duration = windowDurationMins >= 5 && windowDurationMins <= 120 ? windowDurationMins : 15;
+    let nextTo = addMinutesHHMM(nextFrom, duration);
+    const fMin = parseHHMMToMinutes(nextFrom);
+    const tMin = parseHHMMToMinutes(nextTo);
+    if (fMin !== null && tMin !== null && tMin - fMin < 5) {
+      nextTo = addMinutesHHMM(nextFrom, 5);
     }
+    setPickupFrom(nextFrom);
+    setPickupTo(nextTo);
+    setSlotAlert(null);
   };
 
   const handleCheckout = async () => {
-    if (cart.length === 0 || !selectedSlotId) return;
+    if (cart.length === 0 || !pickupFrom || !pickupTo || localRangeError) return;
     setCheckoutLoading(true);
     setErrorMsg(null);
     setSlotAlert(null);
@@ -397,7 +532,9 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
         student_id: student.id,
         student_name: student.name,
         raw_input_text: cart.map((c) => `${c.quantity}x ${c.dish_name}`).join(", "),
-        slot_id: selectedSlotId,
+        outlet: selectedOutlet,
+        pickup_from: pickupFrom,
+        pickup_to: pickupTo,
         reference_time: referenceTime,
         items: cart.map((c) => ({
           menu_item_id: c.menu_item_id,
@@ -407,9 +544,15 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
       });
       setActiveOrder(created);
       setCart([]);
+      setRangeCheck(null);
       setRecentOrders((prev) => [created, ...prev]);
-      await loadSlots();
-      showToast(`Order ${created.order_code} confirmed!`);
+      const pickupPlace = getPickupPlaceLabel(created.outlet, created.pickup_location);
+      showToast(
+        `Payment confirmed for ${created.order_code}! Pick up at ${created.slot_label} from ${pickupPlace}.`
+      );
+      window.requestAnimationFrame(() => {
+        qrPassRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 409) {
         setSlotAlert({
@@ -434,15 +577,29 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
     }
   };
 
+  const switchOutlet = (nextOutlet: OutletId) => {
+    setSelectedOutlet(nextOutlet);
+    setCategoryFilter("All");
+    setMenuSearch("");
+    setDraftParsedItems([]);
+    setUnparsedTokens([]);
+    setLastParse(null);
+    setSlotAlert(null);
+    setRangeCheck(null);
+  };
+
+  const activeOutletLabel =
+    OUTLET_OPTIONS.find((o) => o.id === selectedOutlet)?.label ?? "Canteen";
+
   return (
     <div className="mx-auto max-w-[1100px] px-4 py-6">
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-extrabold tracking-tight text-[#18181B]">
             Voice &amp; Hinglish Pre-Order
           </h1>
           <p className="text-sm text-[#52525B]">
-            Speak or type naturally (e.g. &ldquo;1 chai 2 samosa&rdquo;) or tap dishes below to build your cart.
+            Select an outlet menu, then speak or type naturally or tap dishes below to build your cart.
           </p>
         </div>
 
@@ -451,6 +608,39 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
           <span className="font-bold text-[#EA580C]">{student.name}</span>
           <span className="font-mono-tabular text-[#52525B]">({student.id})</span>
         </div>
+      </div>
+
+      {/* Menu Outlet Option Selector: Canteen | Cafe 1 | Cafe 2 */}
+      <div className="mb-5 flex flex-wrap items-center gap-2 rounded-2xl border border-[#E6E0D8] bg-white p-2 shadow-sm">
+        <span className="flex items-center gap-1.5 px-2.5 text-xs font-bold text-[#52525B]">
+          <Store className="h-4 w-4 text-[#EA580C]" />
+          Menu Option:
+        </span>
+        {OUTLET_OPTIONS.map((opt) => {
+          const active = selectedOutlet === opt.id;
+          const count = outletCounts[opt.id];
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => switchOutlet(opt.id)}
+              className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition sm:text-sm ${
+                active
+                  ? "bg-[#EA580C] text-white shadow-sm"
+                  : "bg-[#FAF8F5] text-[#18181B] hover:bg-[#F3EFEA]"
+              }`}
+            >
+              <span>{opt.label}</span>
+              <span
+                className={`font-mono-tabular rounded-full px-2 py-0.5 text-[11px] ${
+                  active ? "bg-white/20 text-white" : "bg-[#E6E0D8] text-[#52525B]"
+                }`}
+              >
+                {count}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {toastMsg && (
@@ -526,7 +716,7 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
 
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
-                {QUICK_PROMPTS.map((sample) => (
+                {QUICK_PROMPTS_BY_OUTLET[selectedOutlet].map((sample) => (
                   <button
                     key={sample}
                     type="button"
@@ -577,56 +767,123 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
                 </div>
 
                 {unparsedTokens.length > 0 && (
-                  <div className="mb-2 rounded-lg bg-white/80 px-2.5 py-1.5 text-xs text-[#92400E]">
-                    Unrecognized phrase(s):{" "}
-                    <span className="font-semibold">{unparsedTokens.join(", ")}</span> — tap a dish below if needed.
+                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/90 px-2.5 py-2 text-xs text-[#92400E]">
+                    <div>
+                      Unrecognized phrase(s):{" "}
+                      <span className="font-semibold">{unparsedTokens.join(", ")}</span>
+                    </div>
+                    {menu.length > 0 && (
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          const id = Number(e.target.value);
+                          if (id) resolveUnparsedWithDish(id);
+                        }}
+                        className="rounded-md border border-[#F59E0B]/50 bg-white px-2 py-1 text-[11px] font-semibold text-[#18181B] focus:outline-none"
+                      >
+                        <option value="">+ Pick dish manually...</option>
+                        {menu.map((dish) => (
+                          <option key={dish.id} value={dish.id}>
+                            {dish.name} (₹{dish.price_inr})
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
                 )}
 
                 <div className="flex flex-wrap gap-2">
-                  {draftParsedItems.map((item, idx) => (
-                    <div
-                      key={`${item.menu_item_id}-${idx}`}
-                      className="flex items-center gap-2 rounded-lg border border-[#E6E0D8] bg-white px-2.5 py-1.5 text-xs"
-                    >
-                      <span
-                        className={`h-2 w-2 rounded-full ${
-                          item.confidence >= 0.85 ? "bg-[#10B981]" : "bg-[#F59E0B]"
-                        }`}
-                      />
-                      <span className="font-bold text-[#18181B]">
-                        {item.quantity}× {item.dish_name}
-                      </span>
-                      {item.modifiers.map((mod) => (
-                        <span
-                          key={mod}
-                          className="rounded bg-[#FFF7ED] px-1.5 py-0.5 text-[11px] font-medium text-[#EA580C]"
-                        >
-                          {formatModifierLabel(mod)}
-                        </span>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDraftParsedItems((prev) => prev.filter((_, i) => i !== idx))
-                        }
-                        className="text-[#71717A] hover:text-[#EF4444]"
-                        title="Remove draft item"
+                  {draftParsedItems.map((item, idx) => {
+                    const dishMeta = menuById.get(item.menu_item_id);
+                    const availableExtraMods = (dishMeta?.allowed_modifiers ?? []).filter(
+                      (m) => !item.modifiers.includes(m)
+                    );
+                    return (
+                      <div
+                        key={`${item.menu_item_id}-${idx}`}
+                        className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E6E0D8] bg-white px-2.5 py-1.5 text-xs shadow-xs"
                       >
-                        ×
-                      </button>
-                    </div>
-                  ))}
+                        <span
+                          title={`Parser confidence: ${Math.round(item.confidence * 100)}%`}
+                          className={`h-2 w-2 rounded-full ${
+                            item.confidence >= 0.85 ? "bg-[#10B981]" : "bg-[#F59E0B]"
+                          }`}
+                        />
+                        <div className="flex items-center gap-1 rounded-md border border-[#E6E0D8] bg-[#FAF8F5] px-1">
+                          <button
+                            type="button"
+                            onClick={() => updateDraftQuantity(idx, -1)}
+                            className="p-0.5 text-[#52525B] hover:text-[#18181B]"
+                            title="Decrease quantity"
+                          >
+                            <Minus className="h-3 w-3" />
+                          </button>
+                          <span className="font-mono-tabular w-4 text-center font-bold">
+                            {item.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => updateDraftQuantity(idx, 1)}
+                            className="p-0.5 text-[#52525B] hover:text-[#18181B]"
+                            title="Increase quantity"
+                          >
+                            <Plus className="h-3 w-3" />
+                          </button>
+                        </div>
+                        <span className="font-bold text-[#18181B]">{item.dish_name}</span>
+
+                        {item.modifiers.map((mod) => (
+                          <button
+                            key={mod}
+                            type="button"
+                            onClick={() => toggleDraftModifier(idx, mod)}
+                            title="Click to remove modifier"
+                            className="rounded bg-[#FFF7ED] px-1.5 py-0.5 text-[11px] font-medium text-[#EA580C] hover:bg-[#FED7AA]"
+                          >
+                            {formatModifierLabel(mod)} ×
+                          </button>
+                        ))}
+
+                        {availableExtraMods.length > 0 && (
+                          <select
+                            value=""
+                            onChange={(e) => {
+                              if (e.target.value) toggleDraftModifier(idx, e.target.value);
+                            }}
+                            className="rounded border border-dashed border-[#E6E0D8] bg-[#FAF8F5] px-1.5 py-0.5 text-[11px] text-[#52525B] focus:outline-none"
+                          >
+                            <option value="">+ mod</option>
+                            {availableExtraMods.map((mod) => (
+                              <option key={mod} value={mod}>
+                                {formatModifierLabel(mod)}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraftParsedItems((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="ml-0.5 text-[#71717A] hover:text-[#EF4444]"
+                          title="Remove draft item"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
           </section>
 
-          {/* Browsable 18-Item Canteen Menu */}
+          {/* Browsable Outlet Menu */}
           <section className="rounded-2xl border border-[#E6E0D8] bg-white p-4 shadow-sm sm:p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-base font-bold text-[#18181B]">
-                Campus Menu ({filteredMenu.length})
+                {activeOutletLabel} Menu ({filteredMenu.length})
               </h2>
               <div className="relative w-full sm:w-56">
                 <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[#71717A]" />
@@ -634,58 +891,78 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
                   type="text"
                   value={menuSearch}
                   onChange={(e) => setMenuSearch(e.target.value)}
-                  placeholder="Search chai, dosa, samosa..."
+                  placeholder="Search dish, roll, puff, samosa, dosa..."
                   className="w-full rounded-lg border border-[#E6E0D8] bg-[#FAF8F5] py-1.5 pl-8 pr-2.5 text-xs focus:border-[#EA580C] focus:bg-white focus:outline-none"
                 />
               </div>
             </div>
 
-            <div className="mb-3 flex flex-wrap gap-1.5">
-              {categories.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setCategoryFilter(cat)}
-                  className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
-                    categoryFilter === cat
-                      ? "bg-[#18181B] text-white"
-                      : "bg-[#F3EFEA] text-[#52525B] hover:bg-[#E6E0D8]"
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
-
-            <div className="grid gap-2.5 sm:grid-cols-2">
-              {filteredMenu.map((dish) => (
-                <div
-                  key={dish.id}
-                  className="flex items-center justify-between rounded-xl border border-[#E6E0D8] bg-[#FAF8F5] p-3 transition hover:border-[#EA580C]/60 hover:bg-white"
-                >
-                  <div className="min-w-0 pr-2">
-                    <div className="truncate text-sm font-bold text-[#18181B]">
-                      {dish.name}
-                    </div>
-                    <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[#52525B]">
-                      <span className="font-mono-tabular font-semibold text-[#18181B]">
-                        ₹{dish.price_inr}
-                      </span>
-                      <span>• {dish.prep_minutes}m prep</span>
-                      <span>• Wt {dish.complexity_weight}</span>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => addMenuDishToCart(dish)}
-                    className="flex shrink-0 items-center gap-1 rounded-lg border border-[#EA580C]/30 bg-[#FFF7ED] px-2.5 py-1.5 text-xs font-bold text-[#EA580C] transition hover:bg-[#EA580C] hover:text-white"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>Add</span>
-                  </button>
+            {menu.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-[#E6E0D8] bg-[#FAF8F5] px-4 py-8 text-center">
+                <div className="text-sm font-bold text-[#18181B]">
+                  {activeOutletLabel} menu items haven&apos;t been added yet
                 </div>
-              ))}
-            </div>
+                <p className="mt-1 text-xs text-[#52525B]">
+                  Switch to the Canteen menu option to browse all {outletCounts.canteen} items.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => switchOutlet("canteen")}
+                  className="mt-3 rounded-lg bg-[#EA580C] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#C2410C]"
+                >
+                  Open Canteen Menu
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="mb-3 flex flex-wrap gap-1.5">
+                  {categories.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setCategoryFilter(cat)}
+                      className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                        categoryFilter === cat
+                          ? "bg-[#18181B] text-white"
+                          : "bg-[#F3EFEA] text-[#52525B] hover:bg-[#E6E0D8]"
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {filteredMenu.map((dish) => (
+                    <div
+                      key={dish.id}
+                      className="flex items-center justify-between rounded-xl border border-[#E6E0D8] bg-[#FAF8F5] p-3 transition hover:border-[#EA580C]/60 hover:bg-white"
+                    >
+                      <div className="min-w-0 pr-2">
+                        <div className="truncate text-sm font-bold text-[#18181B]">
+                          {dish.name}
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[#52525B]">
+                          <span className="font-mono-tabular font-semibold text-[#18181B]">
+                            ₹{dish.price_inr}
+                          </span>
+                          <span>• {dish.prep_minutes}m prep</span>
+                          <span>• Wt {dish.complexity_weight}</span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => addMenuDishToCart(dish)}
+                        className="flex shrink-0 items-center gap-1 rounded-lg border border-[#EA580C]/30 bg-[#FFF7ED] px-2.5 py-1.5 text-xs font-bold text-[#EA580C] transition hover:bg-[#EA580C] hover:text-white"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Add</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
           </section>
         </div>
 
@@ -697,7 +974,7 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
               <div className="flex items-center gap-2">
                 <ShoppingBag className="h-4 w-4 text-[#EA580C]" />
                 <h2 className="text-base font-bold text-[#18181B]">
-                  Active Cart ({cartSummary.totalCount})
+                  {activeOutletLabel} Cart ({cartSummary.totalCount})
                 </h2>
               </div>
               {cart.length > 0 && (
@@ -790,17 +1067,99 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
               </div>
             )}
 
-            {/* 5-Minute Slot Selector Grid */}
+            {/* Custom Pickup Time Window (From - To) */}
             <div className="mt-4">
               <div className="mb-2 flex items-center justify-between">
-                <span className="text-xs font-bold uppercase tracking-wide text-[#52525B]">
-                  5-Min Pickup Window
+                <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-[#52525B]">
+                  <Clock className="h-3.5 w-3.5 text-[#EA580C]" />
+                  Pickup Time Window
                 </span>
-                <span className="text-[11px] text-[#52525B]">25 pts max / slot</span>
+                <span className="text-[11px] font-medium text-[#52525B]">
+                  8:30 AM – 6:30 PM
+                </span>
               </div>
 
-              {slotAlert && (
-                <div className="mb-2.5 rounded-xl border border-[#EF4444]/30 bg-[#FEF2F2] p-3 text-xs text-[#991B1B]">
+              <div className="rounded-xl border border-[#E6E0D8] bg-[#FAF8F5] p-3">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label
+                      htmlFor="pickup-from"
+                      className="mb-1 flex items-center justify-between text-[11px] font-bold uppercase tracking-wide text-[#52525B]"
+                    >
+                      <span>From</span>
+                      <span className="font-mono-tabular font-semibold text-[#18181B]">
+                        {pickupFrom ? formatHHMM12h(pickupFrom) : "--"}
+                      </span>
+                    </label>
+                    <input
+                      id="pickup-from"
+                      type="time"
+                      min="08:30"
+                      max="18:25"
+                      value={pickupFrom}
+                      onChange={(e) => {
+                        setPickupFrom(e.target.value);
+                        setSlotAlert(null);
+                      }}
+                      className="font-mono-tabular w-full rounded-lg border border-[#E6E0D8] bg-white px-2.5 py-2 text-sm font-bold text-[#18181B] outline-none transition focus:border-[#EA580C] focus:ring-2 focus:ring-[#EA580C]/20"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="pickup-to"
+                      className="mb-1 flex items-center justify-between text-[11px] font-bold uppercase tracking-wide text-[#52525B]"
+                    >
+                      <span>To</span>
+                      <span className="font-mono-tabular font-semibold text-[#18181B]">
+                        {pickupTo ? formatHHMM12h(pickupTo) : "--"}
+                      </span>
+                    </label>
+                    <input
+                      id="pickup-to"
+                      type="time"
+                      min="08:35"
+                      max="18:30"
+                      value={pickupTo}
+                      onChange={(e) => {
+                        setPickupTo(e.target.value);
+                        setSlotAlert(null);
+                      }}
+                      className="font-mono-tabular w-full rounded-lg border border-[#E6E0D8] bg-white px-2.5 py-2 text-sm font-bold text-[#18181B] outline-none transition focus:border-[#EA580C] focus:ring-2 focus:ring-[#EA580C]/20"
+                    />
+                  </div>
+                </div>
+
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="text-[11px] font-medium text-[#52525B]">Quick span:</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[10, 15, 30, 45].map((mins) => (
+                      <button
+                        key={mins}
+                        type="button"
+                        onClick={() => applyDurationPreset(mins)}
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
+                          windowDurationMins === mins
+                            ? "bg-[#EA580C] text-white"
+                            : "border border-[#E6E0D8] bg-white text-[#52525B] hover:border-[#EA580C] hover:text-[#EA580C]"
+                        }`}
+                      >
+                        {mins}m
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {localRangeError && (
+                <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-[#EF4444]/30 bg-[#FEF2F2] p-2.5 text-xs font-medium text-[#991B1B]">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#EF4444]" />
+                  <span>{localRangeError}</span>
+                </div>
+              )}
+
+              {!localRangeError && slotAlert && (
+                <div className="mt-2.5 rounded-xl border border-[#EF4444]/30 bg-[#FEF2F2] p-3 text-xs text-[#991B1B]">
                   <div className="font-semibold">{slotAlert.message}</div>
                   {slotAlert.nearest.length > 0 && (
                     <div className="mt-2 flex flex-wrap gap-1.5">
@@ -808,10 +1167,7 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
                         <button
                           key={alt.slot_id}
                           type="button"
-                          onClick={() => {
-                            setSelectedSlotId(alt.slot_id);
-                            setSlotAlert(null);
-                          }}
+                          onClick={() => applySuggestedSlot(alt)}
                           className="rounded-lg bg-white px-2.5 py-1 font-semibold text-[#EA580C] shadow-sm ring-1 ring-[#EA580C]/40 hover:bg-[#FFF7ED]"
                         >
                           Switch to {formatClockLabel(alt.start_time)} ({alt.remaining_points} pts free)
@@ -822,61 +1178,58 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
                 </div>
               )}
 
-              <div className="grid grid-cols-3 gap-2">
-                {slots.slice(0, 12).map((slot) => {
-                  const selected = slot.slot_id === selectedSlotId;
-                  const pct = Math.min(
-                    100,
-                    Math.round((slot.used_capacity_points / slot.max_capacity_points) * 100)
-                  );
-                  const blockedLead = slot.block_reason === "INSUFFICIENT_PREP_TIME" || slot.block_reason === "SLOT_PAST";
-                  const full = slot.block_reason === "SLOT_FULL" || slot.status === "THROTTLED";
+              {!localRangeError && !slotAlert && cart.length > 0 && rangeChecking && (
+                <div className="mt-2.5 rounded-xl border border-[#E6E0D8] bg-[#FAF8F5] px-3 py-2 text-xs text-[#52525B]">
+                  Checking kitchen availability for your window...
+                </div>
+              )}
 
-                  return (
-                    <button
-                      key={slot.slot_id}
-                      type="button"
-                      onClick={() => void handleSlotClick(slot)}
-                      className={`rounded-xl border p-2 text-left transition ${
-                        selected
-                          ? "border-[#EA580C] bg-[#FFF7ED] ring-2 ring-[#EA580C]/30"
-                          : !slot.is_eligible
-                          ? full
-                            ? "border-[#EF4444]/30 bg-[#FEF2F2]/70 text-[#991B1B]"
-                            : "border-[#E6E0D8] bg-[#F3EFEA] text-[#71717A]"
-                          : "border-[#E6E0D8] bg-white hover:border-[#10B981]"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono-tabular text-xs font-bold">
-                          {formatClockLabel(slot.start_time)}
-                        </span>
-                        {blockedLead && <Lock className="h-3 w-3 text-[#71717A]" />}
-                      </div>
-                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#E6E0D8]">
-                        <div
-                          className={`h-full rounded-full ${
-                            full
-                              ? "bg-[#EF4444]"
-                              : pct >= 80
-                              ? "bg-[#F59E0B]"
-                              : "bg-[#10B981]"
-                          }`}
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                      <div className="font-mono-tabular mt-1 text-[10px] opacity-80">
-                        {slot.used_capacity_points}/{slot.max_capacity_points} pts
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+              {!localRangeError && !slotAlert && cart.length > 0 && !rangeChecking && rangeCheck?.eligible && (
+                <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-[#10B981]/30 bg-[#10B981]/10 px-3 py-2 text-xs font-semibold text-[#065F46]">
+                  <span className="flex items-center gap-1.5">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#10B981]" />
+                    <span>
+                      {rangeCheck.window_label ?? `${formatHHMM12h(pickupFrom)} - ${formatHHMM12h(pickupTo)}`}{" "}
+                      ({windowDurationMins} min)
+                    </span>
+                  </span>
+                  <span className="font-mono-tabular shrink-0 text-[11px]">
+                    {rangeCheck.available_points ?? 25} pts free
+                  </span>
+                </div>
+              )}
+
+              {!localRangeError && !slotAlert && cart.length === 0 && (
+                <div className="mt-2.5 flex items-center justify-between rounded-xl border border-[#E6E0D8] bg-white px-3 py-2 text-xs text-[#52525B]">
+                  <span>Selected window:</span>
+                  <span className="font-mono-tabular font-semibold text-[#18181B]">
+                    {formatHHMM12h(pickupFrom)} – {formatHHMM12h(pickupTo)} ({windowDurationMins} min)
+                  </span>
+                </div>
+              )}
+
+              {cart.length > 0 && (
+                <div className="mt-2 flex items-center gap-1.5 px-1 text-[11px] font-medium text-[#52525B]">
+                  <MapPin className="h-3.5 w-3.5 shrink-0 text-[#EA580C]" />
+                  <span>
+                    Pickup place:{" "}
+                    <strong className="font-semibold text-[#18181B]">
+                      {getPickupPlaceLabel(selectedOutlet)}
+                    </strong>
+                  </span>
+                </div>
+              )}
             </div>
 
             <button
               type="button"
-              disabled={cart.length === 0 || !selectedSlotId || checkoutLoading}
+              disabled={
+                cart.length === 0 ||
+                Boolean(localRangeError) ||
+                rangeChecking ||
+                (rangeCheck !== null && !rangeCheck.eligible) ||
+                checkoutLoading
+              }
               onClick={() => void handleCheckout()}
               className="mt-4 w-full rounded-xl bg-[#EA580C] py-3 text-sm font-extrabold text-white shadow-sm transition hover:bg-[#C2410C] disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -890,7 +1243,10 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
 
           {/* Express QR Pickup Pass */}
           {activeOrder && (
-            <section className="rounded-2xl border border-[#E6E0D8] bg-white p-4 shadow-sm sm:p-5">
+            <section
+              ref={qrPassRef}
+              className="rounded-2xl border border-[#E6E0D8] bg-white p-4 shadow-sm sm:p-5"
+            >
               <div className="mb-3 flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <QrCode className="h-4 w-4 text-[#EA580C]" />
@@ -913,23 +1269,56 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
                 </span>
               </div>
 
+              {/* Explicit Post-Payment When & Where Pickup Instructions */}
+              <div className="mb-3 rounded-xl border border-[#10B981]/30 bg-[#10B981]/10 p-3">
+                <div className="mb-1.5 flex items-center justify-between text-xs font-extrabold text-[#065F46]">
+                  <span className="flex items-center gap-1.5">
+                    <CheckCircle2 className="h-4 w-4 text-[#10B981]" />
+                    Order Confirmed • Pickup Instructions
+                  </span>
+                  <span className="font-mono-tabular">₹{activeOrder.total_price_inr} Paid</span>
+                </div>
+                <div className="space-y-1.5 text-xs text-[#18181B]">
+                  <div className="flex items-start gap-2">
+                    <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#EA580C]" />
+                    <span>
+                      Pick up between{" "}
+                      <strong className="font-mono-tabular font-bold">
+                        {activeOrder.slot_label}
+                      </strong>{" "}
+                      <span className="text-[#52525B]">
+                        (grace until {formatClockLabel(activeOrder.grace_expires_at)})
+                      </span>
+                    </span>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#EA580C]" />
+                    <span>
+                      Collect from{" "}
+                      <strong className="font-bold">
+                        {getPickupPlaceLabel(activeOrder.outlet, activeOrder.pickup_location)}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+              </div>
+
               <div className="flex flex-col items-center rounded-xl border border-[#E6E0D8] bg-[#FAF8F5] p-4">
                 <div className="rounded-xl bg-white p-3 shadow-sm">
                   <QRCodeSVG value={activeOrder.qr_token} size={148} />
                 </div>
                 <div className="mt-3 text-center">
                   <div className="font-mono-tabular text-sm font-bold text-[#18181B]">
-                    Pickup: {activeOrder.slot_label}
+                    {activeOrder.slot_label} •{" "}
+                    {getOutletShortLabel(activeOrder.outlet, activeOrder.outlet_label)}
                   </div>
-                  <div className="mt-0.5 flex items-center justify-center gap-1 text-xs text-[#52525B]">
-                    <Clock className="h-3.5 w-3.5" />
-                    <span>
-                      Grace until{" "}
-                      <span className="font-mono-tabular font-semibold">
-                        {formatClockLabel(activeOrder.grace_expires_at)}
-                      </span>
-                    </span>
-                  </div>
+                  {activeOrder.items.length > 0 && (
+                    <div className="mt-1 text-xs text-[#52525B]">
+                      {activeOrder.items
+                        .map((i) => `${i.quantity}× ${i.dish_name}`)
+                        .join(", ")}
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -940,6 +1329,65 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
                   <span>{copiedToken ? "Token Copied!" : "Copy Signed QR Token"}</span>
                 </button>
               </div>
+
+              {/* Quick Post-Meal Review (feeds Manager ABSA Dashboard) */}
+              {activeOrder.items.length > 0 && (
+                <div className="mt-3 rounded-xl border border-[#E6E0D8] bg-white p-3">
+                  <div className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-[#52525B]">
+                    Quick Meal Feedback (ABSA)
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={mealReviewText}
+                      onChange={(e) => setMealReviewText(e.target.value)}
+                      placeholder="e.g. dosa thanda tha par delivery fast"
+                      className="flex-1 rounded-lg border border-[#E6E0D8] bg-[#FAF8F5] px-2.5 py-1.5 text-xs focus:border-[#EA580C] focus:bg-white focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={mealReviewLoading || !mealReviewText.trim()}
+                      onClick={() => {
+                        const firstItem = activeOrder.items[0];
+                        if (!firstItem || !mealReviewText.trim()) return;
+                        setMealReviewLoading(true);
+                        void api
+                          .submitReview({
+                            menu_item_id: firstItem.menu_item_id,
+                            order_id: activeOrder.id,
+                            raw_text: mealReviewText.trim(),
+                          })
+                          .then((res) => {
+                            setMealReviewResult(res);
+                            setMealReviewText("");
+                          })
+                          .finally(() => setMealReviewLoading(false));
+                      }}
+                      className="rounded-lg bg-[#18181B] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#EA580C] disabled:opacity-50"
+                    >
+                      {mealReviewLoading ? "..." : "Send"}
+                    </button>
+                  </div>
+                  {mealReviewResult && (
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      {mealReviewResult.aspects.map((asp) => (
+                        <span
+                          key={asp.aspect}
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            asp.polarity === "positive"
+                              ? "bg-[#10B981]/15 text-[#065F46]"
+                              : asp.polarity === "negative"
+                              ? "bg-[#EF4444]/15 text-[#991B1B]"
+                              : "bg-[#E6E0D8] text-[#52525B]"
+                          }`}
+                        >
+                          {asp.aspect.replace("_", " ")}: {asp.polarity}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
           )}
 
@@ -962,7 +1410,9 @@ export function StudentView({ referenceTime, student }: StudentViewProps) {
                   >
                     <div>
                       <span className="font-mono-tabular font-bold">{ord.order_code}</span>{" "}
-                      <span className="text-[#52525B]">• {ord.slot_label}</span>
+                      <span className="text-[#52525B]">
+                        • {getOutletShortLabel(ord.outlet, ord.outlet_label)} • {ord.slot_label}
+                      </span>
                     </div>
                     <span className="font-semibold text-[#18181B]">{ord.status}</span>
                   </button>
