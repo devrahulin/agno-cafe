@@ -24,8 +24,8 @@
 
 - **Deliverables:**
   - `backend/app/nlp/interfaces.py` defining shared protocols across `fast_local` and `transformer` modes.
-  - Curated Hinglish + English canteen order lexicon & `fast_local` Joint Intent/Slot-Filling engine (`order_parser.py`) supporting quantities, multi-item lists, modifiers (`crispy`, `kam sugar`, `extra spicy`, `less oil`, `parcel`, `half`), and time expressions (`1:15 slot`, `abhi`, `1 30 pm`).
-  - Frontend **Voice/Text-to-Cart & Editable Confirmation Chips** with per-item confidence indicators, `unparsed_tokens` resolution banner, **Web Speech API (`en-IN`)** mic capture, high-confidence auto-add-to-cart toggle, and deterministic `(dish + modifiers)` cart merging.
+  - Curated Hinglish + English canteen order lexicon & `fast_local` Joint Intent/Slot-Filling engine (`order_parser.py`) supporting quantities, multi-item lists, clause-scoped modifiers (`crispy`, `kam sugar`, `extra spicy`, `less oil`, `parcel`, `half`, `bina pyaaz`), fuzzy typo recovery, and time expressions (`1:15 slot`, `1 30 pm`, `2 baje`, `abhi`, `15 min baad`).
+  - Frontend **Voice/Text-to-Cart & Editable Confirmation Chips** with inline quantity steppers, modifier toggles, `unparsed_tokens` dish picker, **Web Speech API (`en-IN`)** mic capture, high-confidence auto-add-to-cart toggle, and deterministic `(dish + modifiers)` cart merging.
   - KDS aggregated batch modifier breakdown (`Masala Dosa ×7 [3 crispy, 2 less oil]`).
 - **Checkpoint:** Golden test suite of 50+ realistic Hinglish/English edge-case orders passes entity extraction & slot parsing; live inference consistently `<150ms` on CPU.
 
