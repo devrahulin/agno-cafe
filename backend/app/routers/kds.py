@@ -23,10 +23,11 @@ router = APIRouter(prefix="/api/kds", tags=["kds"])
 @router.get("/batches", response_model=KdsBatchesResponse)
 def get_kds_batches(
     session: Annotated[Session, Depends(get_session)],
+    outlet: Annotated[str, Query()] = "canteen",
     reference_time: Annotated[datetime | None, Query()] = None,
 ) -> KdsBatchesResponse:
     """Return 5-minute KDS columns with grouped dish batches and individual orders."""
-    return build_kds_snapshot(session, reference_time=reference_time)
+    return build_kds_snapshot(session, reference_time=reference_time, outlet=outlet)
 
 
 @router.get("/stream")
