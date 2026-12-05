@@ -1,14 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, QrCode, Radio, ShieldAlert, Timer } from "lucide-react";
 import { api } from "../api/client";
-import type { KdsBatchesResponse, OrderStatus, QrVerifyResponse } from "../types/api";
+import type { KdsBatchesResponse, OrderStatus, OutletId, QrVerifyResponse } from "../types/api";
 import { formatModifierLabel } from "../utils/cart";
 
 interface KdsViewProps {
   referenceTime: string;
+  outlet: OutletId;
 }
 
-export function KdsView({ referenceTime }: KdsViewProps) {
+const OUTLET_NAMES: Record<OutletId, string> = {
+  canteen: "Canteen",
+  cafe_1: "Cafe 1",
+  cafe_2: "Cafe 2",
+};
+
+export function KdsView({ referenceTime, outlet }: KdsViewProps) {
   const [snapshot, setSnapshot] = useState<KdsBatchesResponse | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
   const [qrInput, setQrInput] = useState("");
@@ -17,12 +24,12 @@ export function KdsView({ referenceTime }: KdsViewProps) {
 
   const fetchBatches = useCallback(async () => {
     try {
-      const data = await api.getKdsBatches(referenceTime);
+      const data = await api.getKdsBatches(outlet, referenceTime);
       setSnapshot(data);
     } catch {
       // retry via next SSE/poll
     }
-  }, [referenceTime]);
+  }, [outlet, referenceTime]);
 
   useEffect(() => {
     void fetchBatches();
@@ -91,7 +98,7 @@ export function KdsView({ referenceTime }: KdsViewProps) {
             </span>
             <div>
               <h1 className="text-lg font-extrabold tracking-tight">
-                Slot-Batched Kitchen Display System
+                {OUTLET_NAMES[outlet]} — Slot-Batched Kitchen Display System
               </h1>
               <p className="text-xs text-[#94A3B8]">
                 Identical dishes grouped per 5-minute pickup window for bulk preparation.
