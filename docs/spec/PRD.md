@@ -21,7 +21,7 @@ Campus canteens suffer acute congestion during short academic breaks (10–20 mi
 
 ## 2. Target Personas & Portal Access
 
-The app opens on a **Dual-Portal Login Screen** (`Student Login` vs. `Cafe Login` with seeded demo credentials and quick Student registration) so Student ordering stays isolated from Cafe kitchen/management tools:
+The app opens on a **Dual-Portal Login Screen** (`Student Login` vs. `Cafe Login` with seeded campus accounts and Student registration) so Student ordering stays isolated from Cafe kitchen/management tools:
 
 | Role | Primary Need | Prototype Surface |
 | :--- | :--- | :--- |
@@ -34,13 +34,13 @@ The app opens on a **Dual-Portal Login Screen** (`Student Login` vs. `Cafe Login
 ## 3. Core User Flows (MVP Prototype)
 
 ### Flow A: Student Login → Code-Mixed Voice/Text Add-to-Cart → Slot Check → Express QR Pass (Student)
-1. Student signs in on the **Student Login** portal (via Campus Roll ID + PIN, quick new-student registration, or 1-click demo profile) and either speaks/types in Romanized Hinglish/English (e.g., `"1 chai 2 samosa"`, `"2 masala dosa crispy, 1:15 slot"`) via text or the browser mic (`Web Speech API`, `en-IN`), or taps `+ Add` on the browsable 18-item canteen menu.
+1. Student signs in on the **Student Login** portal (via Campus Roll ID + password or quick new-student registration) and either speaks/types in Romanized Hinglish/English (e.g., `"1 chai 2 samosa"`, `"2 masala dosa crispy, 1:15 slot"`) via text or the browser mic (`Web Speech API`, `en-IN`), or taps `+ Add` on the browsable 26-item canteen menu.
 2. System parses the natural-language input via `/api/nlp/parse-order` in `<150ms` and renders **editable confirmation chips** (Dish, Qty, Modifiers, Target Slot, Confidence badge).
    - High-confidence parsed items (`>=0.85`) can **auto-add directly to the Active Cart** (when voice auto-add is enabled) or be added with one tap (`Add to Cart`), while low-confidence or unparsed items pause in the confirmation tray for quick review.
    - Subsequent voice/text commands (e.g., `"aur 1 masala dosa crispy"`) **append and merge** matching `(dish + modifiers)` entries into the same Active Cart rather than overwriting earlier items.
-3. System evaluates the **5-Minute Load Balancer** dynamically against the Active Cart's total complexity weight and `max(prep_minutes)`:
-   - If the requested or selected slot is full or violates prep lead time, the UI explains why and highlights the **nearest available 5-minute slots**.
-4. Student confirms simulated checkout → backend generates a cryptographically signed **HMAC-SHA256 QR token** valid for the slot plus a **10-minute grace window**.
+3. Student picks a custom **From – To Pickup Time Window** (or lets a spoken time hint like `"1:15 slot"` prefill it), which is evaluated dynamically by the **5-Minute Load Balancer** against the Active Cart's total complexity weight and `max(prep_minutes)`:
+   - If the chosen time window is full or violates prep lead time, the UI explains why and highlights the **nearest available pickup times**.
+4. Student confirms simulated checkout → backend reserves an eligible internal 5-minute kitchen bucket within the custom range and generates a cryptographically signed **HMAC-SHA256 QR token** valid through `pickup_to + 10-minute` grace window.
 
 ### Flow B: Batched Preparation → Express QR Verification (Kitchen Staff)
 1. Live KDS receives new orders immediately via **SSE** (Server-Sent Events).
@@ -64,7 +64,7 @@ The app opens on a **Dual-Portal Login Screen** (`Student Login` vs. `Cafe Login
 ## 4. Prototype MVP Scope vs. Explicit Non-Goals
 
 ### In Scope (Prototype v1)
-- Curated **18-item Indian campus canteen menu** with browsable quick-add cards, Hinglish aliases, complexity weights, prep times, and allowed modifiers.
+- Curated **26-item Canteen**, **26-item Cafe 1**, and **15-item Cafe 2** outlet menus featuring browsable quick-add cards, Hinglish aliases, complexity weights, prep times, and allowed modifiers.
 - Romanized Hinglish + English code-mixed order parsing (text-first + browser Web Speech API `en-IN` mic).
 - Incremental **Active Cart** + editable confirmation chips (with optional auto-add for high-confidence voice/text captures and item/modifier merging) before simulated checkout.
 - 5-Minute Complexity-Weighted Slot Load Balancer (whole-order assignment + nearest-slot suggestions + 10-min QR grace window).
