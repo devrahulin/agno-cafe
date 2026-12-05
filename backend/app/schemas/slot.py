@@ -11,6 +11,7 @@ class TimeSlotRead(BaseModel):
     """5-minute slot view annotated with optional order-specific eligibility."""
 
     slot_id: str
+    outlet: str = "canteen"
     start_time: datetime
     end_time: datetime
     label: str
@@ -31,9 +32,12 @@ class SlotCheckItemInput(BaseModel):
 
 
 class SlotCheckRequest(BaseModel):
-    """Request payload for checking a target 5-minute pickup window."""
+    """Request payload for checking a slot_id or custom From/To pickup time range."""
 
-    slot_id: str
+    slot_id: str | None = None
+    pickup_from: str | None = None
+    pickup_to: str | None = None
+    outlet: str = "canteen"
     items: list[SlotCheckItemInput] = Field(min_length=1)
     reference_time: datetime | None = None
 
@@ -45,6 +49,8 @@ class SlotCheckResponse(BaseModel):
     reason: str | None = None
     message: str
     slot_id: str
+    window_label: str | None = None
+    available_points: int | None = None
     order_complexity: int
     required_lead_minutes: int
     nearest_slots: list[TimeSlotRead] = Field(default_factory=list)
