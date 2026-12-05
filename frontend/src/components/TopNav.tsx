@@ -59,7 +59,9 @@ export function TopNav({
                   isDark ? "text-[#94A3B8]" : "text-[#52525B]"
                 }`}
               >
-                {session.portal === "cafe" ? "Cafe Operations Portal" : "Student Pre-Order Portal"}
+                {session.portal === "cafe"
+                  ? `${session.display_name} Operations`
+                  : "Student Pre-Order Portal"}
               </div>
             </div>
           </div>
